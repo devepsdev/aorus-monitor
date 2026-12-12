@@ -13,6 +13,8 @@ public sealed class AppCore : IDisposable
     public SensorService Sensors { get; }
     public FanController Fans { get; }
     public KeyboardRgb Keyboard { get; } = new();
+    /// <summary>Curvas medidas de los modos Normal, Silencioso y Gaming.</summary>
+    public FanCurveLog CurveLog { get; }
 
     public SensorSnapshot? Last { get; private set; }
 
@@ -24,6 +26,7 @@ public sealed class AppCore : IDisposable
     public event Action<string>? Message;
 
     private readonly CancellationTokenSource _cts = new();
+    private DateTime _lastLogSave = DateTime.UtcNow;
 
     public AppCore()
     {
@@ -31,6 +34,7 @@ public sealed class AppCore : IDisposable
         Sensors = new SensorService(Wmi);
         Fans = new FanController(Wmi) { DutyMax = Settings.DutyMax };
         Fans.Message += m => Message?.Invoke(m);
+        CurveLog = new FanCurveLog(Settings.MeasuredRpm);
     }
 
     public async Task StartAsync()
@@ -57,12 +61,44 @@ public sealed class AppCore : IDisposable
                 var snap = Sensors.Read();
                 Last = snap;
                 Fans.Tick(snap);
+                RecordCurve(snap);
                 Updated?.Invoke(snap);
             }
             catch { /* una lectura fallida no debe parar el bucle */ }
 
             try { await Task.Delay(1000, ct); } catch (TaskCanceledException) { break; }
         }
+    }
+
+    /// <summary>
+    /// Registra la velocidad real en los modos de la BIOS. Se espera 20 s tras cada cambio de modo
+    /// para que los ventiladores se asienten, y se ignora la protección térmica.
+    /// </summary>
+    private void RecordCurve(SensorSnapshot s)
+    {
+        var mode = Fans.Mode;
+        if (!Fans.CanControl || !FanCurveLog.IsBiosMode(mode) || mode != Settings.FanMode || Fans.EmergencyActive) return;
+        if (DateTime.UtcNow - Fans.ModeSince < TimeSpan.FromSeconds(20)) return;
+        if (s.HottestTemp is not float temp || (s.CpuFanRpm is null && s.GpuFanRpm is null)) return;
+
+        CurveLog.Record(mode, temp, Math.Max(s.CpuFanRpm ?? 0, s.GpuFanRpm ?? 0));
+        if (DateTime.UtcNow - _lastLogSave > TimeSpan.FromMinutes(5))
+        {
+            _lastLogSave = DateTime.UtcNow;
+            SaveCurveLog();
+        }
+    }
+
+    public void SaveCurveLog()
+    {
+        Settings.MeasuredRpm = CurveLog.Export();
+        Settings.Save();
+    }
+
+    public void ClearCurveLog(FanMode mode)
+    {
+        CurveLog.Clear(mode);
+        SaveCurveLog();
     }
 
     public async Task<bool> ApplyFanAsync(FanMode mode, int? manualPercent = null, IReadOnlyList<CurvePoint>? curve = null)
@@ -108,6 +144,7 @@ public sealed class AppCore : IDisposable
     public void Dispose()
     {
         _cts.Cancel();
+        Settings.MeasuredRpm = CurveLog.Export();
         Settings.Save();
         try { Fans.RestoreOnExit(); } catch { }
         Keyboard.Dispose();

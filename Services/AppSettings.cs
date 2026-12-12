@@ -11,6 +11,8 @@ public sealed class AppSettings
     public List<CurvePoint> Curve { get; set; } = FanController.DefaultCurve.ToList();
     public int DutyMax { get; set; } = 229;
     public bool ReapplyFanModeOnStart { get; set; } = true;
+    /// <summary>RPM medidas por grado (30-100 °C, -1 = sin dato) en los modos de la BIOS.</summary>
+    public Dictionary<string, int[]> MeasuredRpm { get; set; } = new();
 
     public byte RgbEffect { get; set; } = 8;            // Neón (ciclo arcoíris)
     public KbColor RgbColor { get; set; } = KbColor.Naranja;

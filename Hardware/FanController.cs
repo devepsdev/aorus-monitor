@@ -41,6 +41,9 @@ public sealed class FanController
     public bool EmergencyActive { get; private set; }
     public int CurrentCurvePercent => _lastWrittenPercent;
 
+    /// <summary>Desde cuándo rige el modo actual (cambio de modo o fin de la protección térmica).</summary>
+    public DateTime ModeSince { get; private set; } = DateTime.UtcNow;
+
     public event Action<string>? Message;
 
     public static readonly IReadOnlyList<CurvePoint> DefaultCurve = new[]
@@ -61,6 +64,7 @@ public sealed class FanController
             if (manualPercent.HasValue) ManualPercent = Math.Clamp(manualPercent.Value, MinPercent, 100);
             if (curve != null) Curve = SanitizeCurve(curve);
             Mode = mode;
+            ModeSince = DateTime.UtcNow;
             EmergencyActive = false;
             _hotSeconds = 0;
             _lastWrittenPercent = -1;
@@ -197,6 +201,7 @@ public sealed class FanController
             _hotSeconds = 0;
             _lastWrittenPercent = -1;
             ApplyHardware(Mode);
+            ModeSince = DateTime.UtcNow;
             Message?.Invoke("Temperatura normalizada: vuelvo al modo elegido.");
         }
     }

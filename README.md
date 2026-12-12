@@ -11,6 +11,8 @@ No toca frecuencias, voltajes ni límites de potencia del procesador.
 - **Mini monitor**: ventanita flotante semitransparente y siempre encima con CPU, GPU, ventiladores y memoria.
   Se arrastra, recuerda su posición, doble clic abre el panel y el botón derecho permite cambiar la opacidad.
 - **Ventiladores**: modos Normal, Silencioso, Gaming, Turbo, Manual y Curva personalizada (editor arrastrable).
+  La gráfica muestra la curva del modo activo. La BIOS no deja leer las de Normal, Silencioso y Gaming,
+  así que se dibujan con las RPM reales medidas en cada temperatura mientras el modo está activo.
   Protección: a ≥95 °C durante 5 s pone los ventiladores al máximo hasta bajar de 80 °C.
 - **Iluminación**: 13 efectos de hardware del teclado (neón arcoíris, ola, marquesina, lluvia, ondas…) y color RGB libre.
 - **Inicio con Windows** en la bandeja. Al minimizar queda en la barra de tareas; al cerrar la ventana, sigue en la bandeja.

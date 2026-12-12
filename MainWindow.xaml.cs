@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using AorusMonitor.Controls;
 using AorusMonitor.Hardware;
 using AorusMonitor.Services;
 
@@ -32,6 +33,9 @@ public partial class MainWindow : Window
     private bool _loadingUi = true;
     private bool _updatingColor;
     private Action? _bannerAction;
+    /// <summary>Se está editando la curva personalizada sin que sea el modo activo.</summary>
+    private bool _editingCustom;
+    private FanMode _shownMode;
 
     private static readonly (string Name, string Hex)[] Presets =
     {
@@ -88,6 +92,8 @@ public partial class MainWindow : Window
     private void RefreshState()
     {
         CheckMode(_fans.Mode);
+        if (_fans.Mode != _shownMode) { _shownMode = _fans.Mode; _editingCustom = false; }
+        UpdateCurveView();
         UpdateStatusIndicators();
     }
 
@@ -150,7 +156,8 @@ public partial class MainWindow : Window
         FansLiveTemp.Text = s.HottestTemp.HasValue ? $"{s.HottestTemp:0} °C" : "--";
         FansLiveTemp.Foreground = TempBrush(s.HottestTemp);
         FansLiveRpm.Text = $"{s.CpuFanRpm?.ToString() ?? "--"} / {s.GpuFanRpm?.ToString() ?? "--"}";
-        Curve.SetLiveTemp(s.HottestTemp);
+        Curve.SetLive(s.HottestTemp, s.CpuFanRpm.HasValue || s.GpuFanRpm.HasValue ? Math.Max(s.CpuFanRpm ?? 0, s.GpuFanRpm ?? 0) : null);
+        if (Curve.View == CurveView.Measured) UpdateCurveView();
 
         PanelSubtitle.Text = s.CpuTemp is null && s.CpuLoad is null
             ? "Esperando sensores…"
@@ -259,11 +266,13 @@ public partial class MainWindow : Window
     private async Task ApplyFan(FanMode mode)
     {
         if (!_fans.CanControl) return;
+        _editingCustom = false;
         int manual = (int)ManualSlider.Value;
         var curve = Curve.Points.ToList();
         FanStatus.Text = "Aplicando…";
         bool ok = await _core.ApplyFanAsync(mode, manual, curve);
         CheckMode(mode);
+        UpdateCurveView();
         FanStatus.Text = ok ? $"Modo {ModeName(mode)} aplicado." : "El firmware rechazó alguna orden. Revisa la interfaz WMI.";
     }
 
@@ -276,12 +285,69 @@ public partial class MainWindow : Window
     private void ManualSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (ManualValue != null) ManualValue.Text = ((int)e.NewValue).ToString();
+        if (!_loadingUi) UpdateCurveView();
     }
 
     private async void ManualApply_Click(object sender, RoutedEventArgs e) => await ApplyFan(FanMode.Manual);
     private async void CurveApply_Click(object sender, RoutedEventArgs e) => await ApplyFan(FanMode.Curva);
 
     private void CurveReset_Click(object sender, RoutedEventArgs e) => Curve.Points = FanController.DefaultCurve;
+
+    private void CurveEdit_Click(object sender, RoutedEventArgs e) { _editingCustom = true; UpdateCurveView(); }
+    private void CurveBack_Click(object sender, RoutedEventArgs e) { _editingCustom = false; UpdateCurveView(); }
+
+    private void CurveClear_Click(object sender, RoutedEventArgs e)
+    {
+        var mode = _fans.Mode;
+        if (MessageBox.Show(this, $"¿Borrar las medidas del modo {ModeName(mode)}? La curva se volverá a dibujar con las nuevas lecturas.",
+                "AORUS Monitor", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        _core.ClearCurveLog(mode);
+        UpdateCurveView();
+    }
+
+    /// <summary>La gráfica muestra la curva del modo activo, o la personalizada mientras se edita.</summary>
+    private void UpdateCurveView()
+    {
+        var mode = _fans.Mode;
+        bool custom = mode == FanMode.Curva || _editingCustom;
+        const string limits = "Mínimos de seguridad: 60 % a 80 °C y 90 % a 90 °C.";
+
+        if (custom)
+        {
+            Curve.ShowEditable();
+            CurveTitle.Text = "CURVA PERSONALIZADA";
+            CurveHint.Text = mode == FanMode.Curva
+                ? $"Arrastra los puntos. {limits}"
+                : $"Editando sin aplicar: el modo activo sigue siendo {ModeName(mode)}. {limits}";
+        }
+        else if (mode is FanMode.Turbo or FanMode.Manual)
+        {
+            int pct = mode == FanMode.Turbo ? 100 : (int)ManualSlider.Value;
+            Curve.ShowFixed(pct);
+            CurveTitle.Text = $"MODO {ModeName(mode).ToUpperInvariant()}";
+            CurveHint.Text = mode == FanMode.Manual && pct != _fans.ManualPercent
+                ? $"Vista previa al {pct} %: pulsa «Aplicar velocidad» para usarla."
+                : $"Velocidad fija al {pct} % sea cual sea la temperatura.";
+        }
+        else
+        {
+            var pts = _core.CurveLog.Points(mode);
+            Curve.EmptyText = _fans.CanControl
+                ? "Aún no hay medidas de este modo: déjalo activo un rato y la curva se irá dibujando."
+                : "Sin control de ventiladores no se registran medidas.";
+            Curve.ShowMeasured(pts);
+            CurveTitle.Text = $"MODO {ModeName(mode).ToUpperInvariant()} · CURVA MEDIDA";
+            CurveHint.Text = "La BIOS no deja leer esta curva: se dibuja con las RPM reales en cada temperatura mientras el modo está activo." +
+                (pts.Count > 0 ? $" Medidas de {pts[0].Temp} a {pts[^1].Temp} °C." : "");
+        }
+
+        CurveApply.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        CurveReset.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        CurveBack.Visibility = custom && mode != FanMode.Curva ? Visibility.Visible : Visibility.Collapsed;
+        CurveEdit.Visibility = custom ? Visibility.Collapsed : Visibility.Visible;
+        CurveClear.Visibility = Curve.View == CurveView.Measured && _core.CurveLog.Points(mode).Count > 0
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     // ------------------------------------------------------------------ iluminación
 

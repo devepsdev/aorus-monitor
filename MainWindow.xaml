@@ -283,13 +283,17 @@
                         <Border Style="{StaticResource CardBorder}">
                             <DockPanel>
                                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <Button Content="Restablecer" Click="CurveReset_Click" Margin="0,0,8,0" Padding="12,6"/>
-                                        <Button x:Name="CurveApply" Content="Aplicar curva" Style="{StaticResource AccentButton}" Click="CurveApply_Click" Padding="12,6"/>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,0,0,0">
+                                        <Button x:Name="CurveClear" Content="Borrar medidas" Click="CurveClear_Click" Margin="8,0,0,0" Padding="12,6"/>
+                                        <Button x:Name="CurveEdit" Content="Editar curva personalizada" Click="CurveEdit_Click" Margin="8,0,0,0" Padding="12,6"/>
+                                        <Button x:Name="CurveBack" Content="Ver modo activo" Click="CurveBack_Click" Margin="8,0,0,0" Padding="12,6"/>
+                                        <Button x:Name="CurveReset" Content="Restablecer" Click="CurveReset_Click" Margin="8,0,0,0" Padding="12,6"/>
+                                        <Button x:Name="CurveApply" Content="Aplicar curva" Style="{StaticResource AccentButton}" Click="CurveApply_Click" Margin="8,0,0,0" Padding="12,6"/>
                                     </StackPanel>
                                     <StackPanel>
-                                        <TextBlock Text="CURVA PERSONALIZADA" Style="{StaticResource CardTitle}"/>
-                                        <TextBlock Text="Arrastra los puntos. Mínimos de seguridad: 60 % a 80 °C y 90 % a 90 °C." Style="{StaticResource Label}" Margin="0,4,0,0"/>
+                                        <TextBlock x:Name="CurveTitle" Text="CURVA PERSONALIZADA" Style="{StaticResource CardTitle}"/>
+                                        <TextBlock x:Name="CurveHint" Text="Arrastra los puntos. Mínimos de seguridad: 60 % a 80 °C y 90 % a 90 °C."
+                                                   Style="{StaticResource Label}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                     </StackPanel>
                                 </DockPanel>
                                 <c:CurveEditor x:Name="Curve" MinHeight="220"/>
