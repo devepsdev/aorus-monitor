@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using Windows.Devices.Radios;
 
 namespace AorusMonitor.Services;
@@ -79,50 +80,107 @@ public static class FnActions
 
     // ------------------------------------------------------------------ touchpad
 
-    private static (string Id, bool Enabled)? FindTouchpad()
+    // El chip del touchpad aparece en Windows como varios dispositivos HID: el panel táctil y un
+    // «ratón» básico. Cada vez que recupera la corriente (suspensión, apagado) arranca en modo ratón,
+    // y si el panel está deshabilitado Windows no lo saca de ahí: con solo el panel deshabilitado, el
+    // touchpad volvía a funcionar. Por eso se deshabilitan los dos; Windows recuerda ese estado.
+
+    private const string TouchpadHardwareId = "HID_DEVICE_UP:000D_U:0005";
+    private const string MouseHardwareId = "HID_DEVICE_UP:0001_U:0002";
+
+    private sealed record TouchpadPart(string Id, bool IsPanel, bool Enabled);
+
+    private static readonly SemaphoreSlim TouchpadLock = new(1, 1);
+
+    /// <summary>Panel táctil y ratón básico del mismo chip. Vacío si no hay touchpad.</summary>
+    private static List<TouchpadPart> FindTouchpad()
     {
+        var parts = new List<TouchpadPart>();
         try
         {
             using var s = new ManagementObjectSearcher(
-                "SELECT Name, PNPDeviceID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPClass='HIDClass'");
+                "SELECT PNPDeviceID, HardwareID, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPClass='HIDClass' OR PNPClass='Mouse'");
             foreach (var o in s.Get())
             {
-                string name = o["Name"]?.ToString() ?? "";
-                if (name.Contains("táctil", StringComparison.OrdinalIgnoreCase) ||
-                    name.Contains("touch pad", StringComparison.OrdinalIgnoreCase) ||
-                    name.Contains("touchpad", StringComparison.OrdinalIgnoreCase))
-                {
-                    // ConfigManagerErrorCode 22 = deshabilitado
-                    return (o["PNPDeviceID"]!.ToString()!, Convert.ToInt32(o["ConfigManagerErrorCode"]) != 22);
-                }
+                var hardware = o["HardwareID"] as string[] ?? [];
+                bool isPanel = hardware.Contains(TouchpadHardwareId, StringComparer.OrdinalIgnoreCase);
+                if (!isPanel && !hardware.Contains(MouseHardwareId, StringComparer.OrdinalIgnoreCase)) continue;
+                // ConfigManagerErrorCode 22 = deshabilitado
+                parts.Add(new(o["PNPDeviceID"]!.ToString()!, isPanel, Convert.ToInt32(o["ConfigManagerErrorCode"]) != 22));
             }
         }
-        catch { }
-        return null;
+        catch
+        {
+            return [];
+        }
+
+        // Los demás ratones (USB, Bluetooth…) no se tocan: solo cuenta el que comparte chip con el panel.
+        if (parts.Find(p => p.IsPanel) is not { } panel) return [];
+        string chip = ChipOf(panel.Id);
+        return parts.FindAll(p => ChipOf(p.Id).Equals(chip, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>Activa o desactiva el touchpad. Devuelve el nuevo estado (true = activo).</summary>
-    public static async Task<bool?> ToggleTouchpadAsync()
+    /// <summary>«HID\CUST0001&amp;COL03\5&amp;36709956&amp;0&amp;0002» → «HID\CUST0001\5&amp;36709956&amp;0»: sin el número de colección.</summary>
+    private static string ChipOf(string id)
     {
-        var tp = FindTouchpad();
-        if (tp is null) return null;
-        string verb = tp.Value.Enabled ? "/disable-device" : "/enable-device";
+        id = Regex.Replace(id, @"&COL[0-9A-F]+(?=\\)", "", RegexOptions.IgnoreCase);
+        int last = id.LastIndexOf('&');
+        return last > 0 ? id[..last] : id;
+    }
+
+    /// <summary>Activa o desactiva el touchpad. Devuelve el nuevo estado (true = activo) o null si no se pudo.</summary>
+    public static Task<bool?> ToggleTouchpadAsync() => Task.Run(async () =>
+    {
+        await TouchpadLock.WaitAsync();
         try
         {
-            using var p = Process.Start(new ProcessStartInfo("pnputil.exe", $"{verb} \"{tp.Value.Id}\"")
+            var parts = FindTouchpad();
+            if (parts.Count == 0) return null;
+            // Con una sola parte activa el touchpad puede seguir moviendo el puntero: cuenta como activo.
+            return await SetTouchpadAsync(parts, enable: !parts.Exists(p => p.Enabled));
+        }
+        finally { TouchpadLock.Release(); }
+    });
+
+    /// <summary>
+    /// Si el panel quedó deshabilitado pero su ratón básico no (así lo dejaban las versiones hasta la 1.2.3),
+    /// termina de desactivarlo. No hace nada si el touchpad está activo.
+    /// </summary>
+    public static Task CompleteTouchpadOffAsync() => Task.Run(async () =>
+    {
+        await TouchpadLock.WaitAsync();
+        try
+        {
+            var parts = FindTouchpad();
+            if (parts.Exists(p => p.IsPanel && !p.Enabled) && parts.Exists(p => p.Enabled))
+                await SetTouchpadAsync(parts, enable: false);
+        }
+        finally { TouchpadLock.Release(); }
+    });
+
+    private static async Task<bool?> SetTouchpadAsync(List<TouchpadPart> parts, bool enable)
+    {
+        try
+        {
+            foreach (var part in parts.Where(p => p.Enabled != enable))
             {
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-            });
-            if (p is null) return null;
-            await p.StandardOutput.ReadToEndAsync();
-            await p.WaitForExitAsync();
+                using var p = Process.Start(new ProcessStartInfo("pnputil.exe",
+                    $"{(enable ? "/enable-device" : "/disable-device")} \"{part.Id}\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                });
+                if (p is null) return null;
+                await p.StandardOutput.ReadToEndAsync();
+                await p.WaitForExitAsync();
+            }
         }
         catch
         {
             return null;
         }
-        return FindTouchpad()?.Enabled;
+        var now = FindTouchpad();
+        return now.Count > 0 && now.TrueForAll(p => p.Enabled == enable) ? enable : null;
     }
 }

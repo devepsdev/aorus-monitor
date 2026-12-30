@@ -156,6 +156,7 @@ public partial class App : Application
 
         if (!Has("--minimizado")) _main.ShowFront();
         if (_core.Settings.MiniVisible) _mini.Show();
+        if (SystemIntegration.IsAdmin) _ = FnActions.CompleteTouchpadOffAsync();
 
         await _core.StartAsync();
         RefreshTray();
